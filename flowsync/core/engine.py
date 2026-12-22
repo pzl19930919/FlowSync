@@ -572,12 +572,17 @@ class ProjectRuntime:
                 self._deleted_count += 1
                 self._last_sync = now_text()
             self._cond.notify_all()
-        message = (
-            f"已删除远端文件 {item.rel}" if removed else f"远端文件本就不存在 {item.rel}，已跳过删除"
+        if not removed:
+            # 文件只在本机短暂出现（或从未上传成功）就消失，远端本就没有对应文件：
+            # 不属于实际同步动作，不写入同步记录，避免“临时文件 ~ 备份”等产生噪音记录。
+            return
+        self._emit(
+            "success",
+            f"已删除远端文件 {item.rel}",
+            action="delete",
+            rel_path=item.rel,
         )
-        self._emit("success", message, action="delete", rel_path=item.rel)
-        if removed:
-            self._metric("delete", 1)
+        self._metric("delete", 1)
 
     def _handle_failure(self, item: _Pending, exc: BaseException) -> None:
         key = item.key

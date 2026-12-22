@@ -381,3 +381,25 @@ def test_sync_records_not_written_to_file_log(env: Env):
     assert not any("logged.txt" in r for r in records)
     assert not any(" -> " in r or "已上传" in r or "已删除远端文件" in r for r in records)
     assert env.engine.snapshot()["projects"][p.id]["uploaded"] == 1
+
+
+def test_delete_of_never_uploaded_temp_file_is_not_recorded(env: Env):
+    """编辑器临时/备份文件（如 xxx.php~）创建后立即删除：远端本就不存在，不应产生“已跳过删除”记录。"""
+    p = env.start(env.project(sync_deletes=True))
+    tmp = env.local / "ShelfClass.php~"
+    tmp.write_text("backup", encoding="utf-8")
+    # 在防抖窗口内立刻删除，上传任务被删除事件替代，远端从未收到该文件
+    tmp.unlink()
+    real = env.local / "ShelfClass.php"
+    real.write_text("<?php echo 1;", encoding="utf-8")
+    target = env.remote("/target", "ShelfClass.php")
+    assert wait_for(target.exists)
+    assert wait_for(lambda: env.engine.snapshot()["projects"][p.id]["queued"] == 0)
+    time.sleep(0.6)
+
+    deletes = [a for a in env.activities if a["action"] == "delete"]
+    assert deletes == []
+    assert env.engine.snapshot()["projects"][p.id]["deleted"] == 0
+    # 正常文件的上传记录仍然保留
+    uploads = [a for a in env.activities if a["action"] == "upload" and a["level"] == "success"]
+    assert any(a["rel_path"] == "ShelfClass.php" for a in uploads)
