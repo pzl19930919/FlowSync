@@ -26,7 +26,7 @@ from ...core.autostart import (
     is_autostart_enabled,
 )
 from ...core.config_store import ConfigError
-from ...paths import data_dir, log_dir
+from ...paths import activity_db_path, data_dir, log_dir
 from .. import theme
 from ..controller import AppController
 from ..widgets import (
@@ -208,12 +208,18 @@ class SettingsPage(QWidget):
         dtitle2.setObjectName("SectionTitle")
         data_card.body.addWidget(dtitle2)
         cfg_dir = str(data_dir())
+        db_file = str(activity_db_path())
         log_file = str(log_dir() / "flowsync.log")
         self._add_path_row(data_card, "配置目录", cfg_dir, "打开目录", "folder-open", self._open_data_dir)
         sep = QFrame()
         sep.setFixedHeight(1)
         sep.setStyleSheet("background-color: #F0F3F8; border: none;")
         data_card.body.addWidget(sep)
+        self._add_path_row(data_card, "同步记录库", db_file, "打开目录", "folder-open", self._open_data_dir)
+        sep_db = QFrame()
+        sep_db.setFixedHeight(1)
+        sep_db.setStyleSheet("background-color: #F0F3F8; border: none;")
+        data_card.body.addWidget(sep_db)
         self._add_path_row(data_card, "日志文件", log_file, "打开日志", "file-text", self._open_log_file)
         sep2 = QFrame()
         sep2.setFixedHeight(1)

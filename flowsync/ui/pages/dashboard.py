@@ -440,11 +440,19 @@ class DashboardPage(QWidget):
         title = QLabel("项目监听状态")
         title.setObjectName("SectionTitle")
         self.projects_badge = Badge("0 个监听中", "neutral")
+        self.batch_start_btn = Button("批量启动", "secondary", "play", height=30, icon_size=13)
+        self.batch_stop_btn = Button("批量停止", "secondary", "stop", height=30, icon_size=13)
+        self.batch_start_btn.setToolTip("启用全部项目；监听未运行时同时开启监听")
+        self.batch_stop_btn.setToolTip("关闭全部项目并停止监听，所有项目不再参与同步")
+        self.batch_start_btn.clicked.connect(self._on_batch_start)
+        self.batch_stop_btn.clicked.connect(self._on_batch_stop)
         manage_btn = Button("管理项目 →", "link", height=28)
         manage_btn.clicked.connect(lambda: self._navigate("projects"))
         head.addWidget(title)
         head.addWidget(self.projects_badge)
         head.addStretch(1)
+        head.addWidget(self.batch_start_btn)
+        head.addWidget(self.batch_stop_btn)
         head.addWidget(manage_btn)
         projects_card.body.addLayout(head)
 
@@ -553,6 +561,14 @@ class DashboardPage(QWidget):
         self.controller.restart_engine()
         self._toast("监听已重启，配置已重新加载")
 
+    def _on_batch_start(self) -> None:
+        _ok, message = self.controller.start_all_projects()
+        self._toast(message)
+
+    def _on_batch_stop(self) -> None:
+        _ok, message = self.controller.stop_all_projects()
+        self._toast(message)
+
     def _on_engine_changed(self, _running: bool) -> None:
         self._refresh_actions()
         self.on_tick(self.controller.engine.snapshot())
@@ -562,6 +578,12 @@ class DashboardPage(QWidget):
         self.start_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
         self.restart_btn.setEnabled(running)
+        projects = self.controller.store.projects
+        has_projects = bool(projects)
+        any_enabled = any(p.enabled for p in projects)
+        any_disabled = any(not p.enabled for p in projects)
+        self.batch_start_btn.setEnabled(has_projects and (not running or any_disabled))
+        self.batch_stop_btn.setEnabled(has_projects and (running or any_enabled))
 
     # ------------------------------------------------------------------ data rendering
     def refresh(self) -> None:
@@ -660,7 +682,7 @@ class DashboardPage(QWidget):
             w = self._feed_widgets.pop()
             self.recent_layout.removeWidget(w)
             w.deleteLater()
-        for act in self.controller.activities[-14:]:
+        for act in self.controller.recent_activities(14):
             self._append_feed(act)
         self.recent_stack.setCurrentIndex(1 if self._feed_widgets else 0)
 

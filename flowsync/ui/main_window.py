@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.models import now_text
 from ..paths import resource_path
 from . import theme
@@ -364,7 +365,7 @@ class Sidebar(QWidget):
         sl.addLayout(stexts, 1)
         layout.addWidget(status)
         layout.addSpacing(10)
-        ver = QLabel("FlowSync  v1.0.0")
+        ver = QLabel(f"FlowSync  v{__version__}")
         ver.setAlignment(Qt.AlignCenter)
         ver.setStyleSheet("font-size: 10.5px; color: rgba(190, 203, 230, 95);")
         layout.addWidget(ver)
@@ -701,7 +702,7 @@ class MainWindow(QMainWindow):
                     180,
                     lambda: self.tray.notify(
                         "FlowSync 仍在后台运行",
-                        "窗口已隐藏到系统托盘，文件监听与同步会继续进行。右键托盘图标可开启/关闭所有项目或退出程序。",
+                        "窗口已隐藏到系统托盘，文件监听与同步会继续进行。右键托盘图标可开始/停止监听或退出程序。",
                         4200,
                     ),
                 )
@@ -726,3 +727,4 @@ class MainWindow(QMainWindow):
         finally:
             if self.tray is not None:
                 self.tray.hide()
+            self.controller.close()

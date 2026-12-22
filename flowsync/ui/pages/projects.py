@@ -190,8 +190,16 @@ class ProjectsPage(QWidget):
             "项目",
             "每个项目独立监听、独立配置忽略规则；启用或关闭单个项目不会影响其他项目。",
         )
+        self.batch_start_btn = Button("批量启动", "secondary", "play")
+        self.batch_stop_btn = Button("批量停止", "secondary", "stop")
+        self.batch_start_btn.setToolTip("启用全部项目；监听未运行时同时开启监听")
+        self.batch_stop_btn.setToolTip("关闭全部项目并停止监听，所有项目不再参与同步")
+        self.batch_start_btn.clicked.connect(self._on_batch_start)
+        self.batch_stop_btn.clicked.connect(self._on_batch_stop)
         add_btn = Button("新建项目", "primary", "plus")
         add_btn.clicked.connect(self._open_add)
+        self.header.add_action(self.batch_start_btn)
+        self.header.add_action(self.batch_stop_btn)
         self.header.add_action(add_btn)
         root.addWidget(self.header)
 
@@ -335,7 +343,10 @@ class ProjectsPage(QWidget):
             project = projects.get(pid)
             if project is not None:
                 row.update_state(project, running, snap)
-        enabled = sum(1 for p in self.controller.store.projects if p.enabled)
+        enabled = sum(1 for p in projects.values() if p.enabled)
+        has_projects = bool(projects)
+        self.batch_start_btn.setEnabled(has_projects and (not running or enabled < len(projects)))
+        self.batch_stop_btn.setEnabled(has_projects and (running or enabled > 0))
         running_count = int(snap.get("totals", {}).get("active_runtimes", 0)) if running else 0
         if running:
             self.header.set_subtitle(
@@ -354,6 +365,14 @@ class ProjectsPage(QWidget):
     def _open_add(self) -> None:
         if self.controller.main_window is not None:
             self.controller.main_window.open_new_project()
+
+    def _on_batch_start(self) -> None:
+        _ok, message = self.controller.start_all_projects()
+        self._toast(message)
+
+    def _on_batch_stop(self) -> None:
+        _ok, message = self.controller.stop_all_projects()
+        self._toast(message)
 
     def _on_toggle(self, project_id: str, enabled: bool) -> None:
         try:

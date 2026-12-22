@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         msg = (
             f"FlowSync 已在后台启动，{active} 个已启用项目正在同步。"
             if enabled
-            else "FlowSync 已在后台启动；当前没有启用的项目，可右键托盘图标开启所有项目。"
+            else "FlowSync 已在后台启动；当前没有启用的项目，可右键托盘图标停止监听，或打开主界面启用项目。"
         )
         QTimer.singleShot(650, lambda: window.tray.notify("FlowSync 已启动", msg, 3600))
 

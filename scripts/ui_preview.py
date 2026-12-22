@@ -145,6 +145,16 @@ def main() -> int:
     dlg2 = ProjectDialog(window, store, pr1)
     dlg2.show(); pump(1200); take("08_project_dialog", dlg2); dlg2.close(); pump(120)
 
+    # 新建项目：本地路径在首位、自动以文件夹名作为项目名称、选择服务器后路径默认 /、默认勾选同步删除
+    new_local = local_root / "品牌官网"
+    new_local.mkdir(parents=True, exist_ok=True)
+    dlg3 = ProjectDialog(window, store, None)
+    dlg3.show(); pump(200)
+    dlg3._apply_local_path(str(new_local))
+    dlg3.server_combo.setCurrentIndex(dlg3.server_combo.findData(s_local.id))
+    pump(1300)
+    take("09_project_new", dlg3); dlg3.close(); pump(120)
+
     if "--keep-open" in sys.argv:
         app.exec()
     controller.engine.stop()

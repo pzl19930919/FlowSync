@@ -341,3 +341,43 @@ def test_no_initial_full_scan_and_large_batch_with_ignored_tree(env: Env):
     assert info["ignored"] >= 120
     assert info["queued"] == 0
     assert human_size(1536) == "1.5 KB"
+
+
+def test_sync_records_not_written_to_file_log(env: Env):
+    """同步记录（上传、删除、失败重试）只进入 SQLite 活动流，不再写入文件日志；文件日志仅保留系统操作日志。"""
+    import logging
+
+    records: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("flowsync.core.engine")
+    handler = _Capture()
+    handler.setLevel(logging.INFO)
+    old_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        p = env.start(env.project(sync_deletes=True))
+        env.write("logged.txt", "hello")
+        target = env.remote("/target", "logged.txt")
+        assert wait_for(target.exists)
+        # 删除同步同样只记录为同步记录
+        (env.local / "logged.txt").unlink()
+        assert wait_for(lambda: not target.exists())
+        time.sleep(0.2)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+
+    actions = [(a["action"], a["rel_path"], a["level"]) for a in env.activities]
+    assert ("upload", "logged.txt", "success") in actions
+    assert ("delete", "logged.txt", "success") in actions
+    # 系统操作日志保留（监听启动、目录监听开始）
+    assert any("开始监听目录" in r for r in records)
+    # 逐文件同步记录没有写入文件日志
+    assert not any("logged.txt" in r for r in records)
+    assert not any(" -> " in r or "已上传" in r or "已删除远端文件" in r for r in records)
+    assert env.engine.snapshot()["projects"][p.id]["uploaded"] == 1

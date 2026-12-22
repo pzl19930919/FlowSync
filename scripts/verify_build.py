@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -110,14 +111,36 @@ def main() -> int:
             proc.kill()
         server.stop()
 
+    # 同步记录应写入 SQLite，而不再写入文件日志
+    db_file = data_dir / "flowsync.db"
+    db_records = 0
+    upload_records = 0
+    if db_file.exists():
+        conn = sqlite3.connect(str(db_file))
+        try:
+            db_records = int(conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0])
+            upload_records = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM activities WHERE rel_path = ? AND action = 'upload' AND level = 'success'",
+                    ("hello.txt",),
+                ).fetchone()[0]
+            )
+        finally:
+            conn.close()
+    log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else ""
+    log_has_upload_record = "hello.txt" in log_text
+
     print("exe exit code:", proc.returncode)
     print("remote hello.txt synced:", ok)
     print("ignored *.tmp leaked:", ignored_leaked)
-    if log_file.exists():
-        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    print("sqlite db exists:", db_file.exists(), "| records:", db_records, "| hello.txt upload records:", upload_records)
+    print("file log contains per-file sync record:", log_has_upload_record)
+    if log_text:
+        lines = log_text.splitlines()
         print("--- log tail ---")
         print("\n".join(lines[-8:]))
-    return 0 if (ok and not ignored_leaked and proc.returncode == 0) else 1
+    success = ok and not ignored_leaked and proc.returncode == 0 and upload_records >= 1 and not log_has_upload_record
+    return 0 if success else 1
 
 
 if __name__ == "__main__":

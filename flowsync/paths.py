@@ -38,6 +38,11 @@ def config_path() -> Path:
     return data_dir() / "config.json"
 
 
+def activity_db_path() -> Path:
+    """同步记录数据库（SQLite）。"""
+    return data_dir() / "flowsync.db"
+
+
 def log_dir() -> Path:
     path = data_dir() / "logs"
     path.mkdir(parents=True, exist_ok=True)

@@ -1,12 +1,13 @@
-"""同步记录页：本次运行期间的上传、删除与系统事件明细。"""
+"""同步记录页：从本地 SQLite 数据库分页展示上传、删除与系统事件明细。"""
 
 from __future__ import annotations
+
+from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -39,9 +40,16 @@ LEVEL_BADGE = {
 
 COLUMNS = ["时间", "状态", "项目", "文件", "大小", "耗时", "详情"]
 
+# 单次从数据库加载的记录条数；记录较多时可通过“加载更多”继续向前翻页
+PAGE_SIZE = 200
+
 
 def _time_short(ts: str) -> str:
-    return ts[11:19] if len(ts) >= 19 else ts
+    if len(ts) >= 19:
+        if ts[:10] == datetime.now().strftime("%Y-%m-%d"):
+            return ts[11:19]
+        return ts[5:16]
+    return ts
 
 
 class HistoryPage(QWidget):
@@ -50,7 +58,14 @@ class HistoryPage(QWidget):
         self.controller = controller
         self._level = "all"
         self._query = ""
+        self._total = 0
+        self._matched = 0
+        self._loaded = 0
         self._build_ui()
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(160)
+        self._search_timer.timeout.connect(self._render_all)
         controller.activity_received.connect(self._on_activity)
         controller.activities_cleared.connect(self._render_all)
         self._render_all()
@@ -61,7 +76,7 @@ class HistoryPage(QWidget):
         root.setSpacing(14)
         self.header = PageHeader(
             "同步记录",
-            "展示本次运行期间的上传、删除与系统事件；完整运行日志同时写入配置目录下的 logs/flowsync.log。",
+            "同步明细保存在本地 SQLite 数据库（flowsync.db）中，重启后仍可查看；logs/flowsync.log 仅记录系统操作日志。",
         )
         self.clear_btn = Button("清空记录", "secondary", "trash")
         self.clear_btn.clicked.connect(self._clear)
@@ -95,7 +110,7 @@ class HistoryPage(QWidget):
         self.empty_state = EmptyState(
             "activity",
             "暂无同步记录",
-            "启动监听后，文件上传、远端删除、失败重试与系统事件都会记录在这里。",
+            "启动监听后，文件上传、远端删除、失败重试与系统事件都会保存到这里，重启软件后依然可以查看。",
         )
         self.empty_card.body.addWidget(self.empty_state, 1)
         stack_layout.addWidget(self.empty_card)
@@ -142,7 +157,7 @@ class HistoryPage(QWidget):
         hh.setSectionResizeMode(4, QHeaderView.Fixed)
         hh.setSectionResizeMode(5, QHeaderView.Fixed)
         hh.setSectionResizeMode(6, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 96)
+        self.table.setColumnWidth(0, 108)
         self.table.setColumnWidth(1, 80)
         self.table.setColumnWidth(2, 122)
         self.table.setColumnWidth(3, 184)
@@ -155,13 +170,49 @@ class HistoryPage(QWidget):
         self.no_match.setStyleSheet("color: #8A96AA; font-size: 13px; padding: 46px 0;")
         self.no_match.hide()
         self.table_card.body.addWidget(self.no_match)
+
+        self.more_bar = QWidget()
+        mb = QHBoxLayout(self.more_bar)
+        mb.setContentsMargins(16, 10, 16, 10)
+        mb.setSpacing(10)
+        self.more_hint = QLabel("")
+        self.more_hint.setStyleSheet("font-size: 12px; color: #8A96AA;")
+        self.more_btn = Button("加载更多", "secondary", "chevron-down", height=30, icon_size=13)
+        self.more_btn.clicked.connect(self._load_more)
+        mb.addWidget(self.more_hint)
+        mb.addStretch(1)
+        mb.addWidget(self.more_btn)
+        self.more_bar.hide()
+        self.table_card.body.addWidget(self.more_bar)
+
         stack_layout.addWidget(self.table_card, 1)
         root.addWidget(self.stack, 1)
+
+    # ------------------------------------------------------------------ data access
+    def _fetch(self, limit: int, offset: int) -> tuple[list[dict], int]:
+        store = self.controller.activity_store
+        if store is None:
+            # 数据库不可用时的兜底：使用内存中的最近记录
+            rows = [a for a in reversed(self.controller.activities) if self._matches(a)]
+            return rows[offset:offset + limit], len(rows)
+        try:
+            return store.query(level=self._level, keyword=self._query, limit=limit, offset=offset)
+        except Exception:
+            return [], 0
+
+    def _total_count(self) -> int:
+        store = self.controller.activity_store
+        if store is None:
+            return len(self.controller.activities)
+        try:
+            return store.count()
+        except Exception:
+            return 0
 
     # ------------------------------------------------------------------ filtering
     def _on_search(self, text: str) -> None:
         self._query = text.strip().casefold()
-        self._render_all()
+        self._search_timer.start()
 
     def _on_level(self, index: int) -> None:
         self._level = self.level_combo.itemData(index) or "all"
@@ -179,42 +230,64 @@ class HistoryPage(QWidget):
 
     # ------------------------------------------------------------------ rendering
     def _render_all(self) -> None:
-        acts = [a for a in reversed(self.controller.activities) if self._matches(a)]
+        rows, matched = self._fetch(PAGE_SIZE, 0)
+        self._total = self._total_count()
+        self._matched = matched
         self.table.setRowCount(0)
-        for idx, act in enumerate(acts):
+        for idx, act in enumerate(rows):
             self._insert_row(idx, act)
-        self._update_visibility(len(acts), len(self.controller.activities))
+        self._loaded = len(rows)
+        self._update_visibility()
+
+    def _load_more(self) -> None:
+        if self._loaded >= self._matched:
+            return
+        rows, matched = self._fetch(PAGE_SIZE, self._loaded)
+        self._matched = matched
+        if not rows:
+            self._loaded = self._matched
+            self._update_visibility()
+            return
+        start = self.table.rowCount()
+        for offset, act in enumerate(rows):
+            self._insert_row(start + offset, act)
+        self._loaded += len(rows)
+        self._update_visibility()
 
     def _on_activity(self, act: dict) -> None:
+        self._total += 1
         if not self._matches(act):
-            self._update_count_only()
+            self._update_visibility()
             return
-        if self.table.rowCount() == 0:
-            self.table.setRowCount(0)
+        self._matched += 1
         self._insert_row(0, act)
-        self._update_visibility(self.table.rowCount(), len(self.controller.activities))
+        self._loaded += 1
+        self._update_visibility()
         self.table.scrollToTop()
 
-    def _update_count_only(self) -> None:
-        total = len(self.controller.activities)
-        if self._level == "all" and not self._query:
-            self.count_badge.update_state(f"共 {total} 条", "neutral")
-        else:
-            self.count_badge.update_state(f"显示 {self.table.rowCount()} / {total} 条", "neutral")
-
-    def _update_visibility(self, shown: int, total: int) -> None:
-        has_any = total > 0
+    def _update_visibility(self) -> None:
+        has_any = self._total > 0
         self.empty_card.setVisible(not has_any)
         self.table_card.setVisible(has_any)
-        self.table.setVisible(shown > 0)
-        self.no_match.setVisible(has_any and shown == 0)
+        self.table.setVisible(self._loaded > 0)
+        self.no_match.setVisible(has_any and self._matched == 0)
+        self.more_bar.setVisible(has_any and self._matched > 0)
         self.clear_btn.setEnabled(has_any)
-        if self._level == "all" and not self._query:
-            self.count_badge.update_state(f"共 {total} 条", "neutral")
-            self.filter_hint.setText("")
-        else:
-            self.count_badge.update_state(f"显示 {shown} / {total} 条", "neutral")
+        filtered = self._level != "all" or bool(self._query)
+        if filtered:
+            self.count_badge.update_state(f"匹配 {self._matched} · 共 {self._total} 条", "neutral")
             self.filter_hint.setText("已按筛选条件过滤")
+        else:
+            self.count_badge.update_state(f"共 {self._total} 条", "neutral")
+            self.filter_hint.setText("")
+        if has_any and self._matched > 0:
+            remaining = max(0, self._matched - self._loaded)
+            if remaining > 0:
+                self.more_hint.setText(f"已显示 {self._loaded} 条，还有 {remaining} 条更早的记录")
+                self.more_btn.setVisible(True)
+            else:
+                self.more_hint.setText(f"已显示全部 {self._loaded} 条记录")
+                self.more_btn.setVisible(False)
 
     def _make_item(self, text: str, color: str = "#33415C", mono: bool = False, tooltip: str = "") -> QTableWidgetItem:
         item = QTableWidgetItem(text)
@@ -270,17 +343,18 @@ class HistoryPage(QWidget):
         self.table.setItem(row, 6, self._make_item(message, "#53617A", tooltip=message))
 
     def _clear(self) -> None:
-        if not self.controller.activities:
+        if self._total <= 0:
             return
         ok = ConfirmDialog.ask(
             self.window(),
             "清空同步记录",
-            "确定要清空当前界面中的同步记录吗？",
-            "只会清空本次运行在界面中展示的记录，不会删除日志文件，也不会影响已同步的文件。",
+            f"确定要清空全部 {self._total} 条同步记录吗？",
+            "将删除本地 SQLite 数据库（flowsync.db）中保存的全部同步记录，包括本次运行与历史记录；"
+            "不会删除系统日志文件，也不会影响已同步的文件。此操作不可恢复。",
             "清空",
         )
         if not ok:
             return
-        self.controller.clear_activities()
+        removed = self.controller.clear_activities()
         if self.controller.main_window is not None:
-            self.controller.main_window.show_toast("同步记录已清空")
+            self.controller.main_window.show_toast(f"同步记录已清空（共 {removed} 条）")

@@ -98,23 +98,14 @@ class IgnorePage(QWidget):
         head.addWidget(self.dirty_badge, 0, Qt.AlignTop)
         left_card.body.addLayout(head)
 
-        self.editor = QPlainTextEdit()
-        self.editor.setPlaceholderText("# 每行一条规则，例如：\n*.log\nnode_modules/\nbuild/\n!important.log")
-        self.editor.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.editor.setMinimumHeight(270)
-        self.editor.textChanged.connect(self._on_text_changed)
-        left_card.body.addWidget(self.editor, 1)
-
-        tip = QLabel(
+        # 说明与操作按钮统一放在规则输入框上方
+        self.tip_label = QLabel(
             "以 # 开头为注释 · ! 开头表示取消忽略 · / 结尾只匹配文件夹 · 以 / 开头表示仅匹配项目根目录；"
             "全局规则在上、项目规则在下，因此项目内可用 ! 取消全局忽略。"
         )
-        tip.setObjectName("TinyMuted")
-        tip.setWordWrap(True)
-        left_card.body.addWidget(tip)
-
-        self.banner = Banner()
-        left_card.body.addWidget(self.banner)
+        self.tip_label.setObjectName("TinyMuted")
+        self.tip_label.setWordWrap(True)
+        left_card.body.addWidget(self.tip_label)
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
@@ -127,6 +118,16 @@ class IgnorePage(QWidget):
         footer.addStretch(1)
         footer.addWidget(self.save_btn)
         left_card.body.addLayout(footer)
+
+        self.banner = Banner()
+        left_card.body.addWidget(self.banner)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setPlaceholderText("# 每行一条规则，例如：\n*.log\nnode_modules/\nbuild/\n!important.log")
+        self.editor.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.editor.setMinimumHeight(270)
+        self.editor.textChanged.connect(self._on_text_changed)
+        left_card.body.addWidget(self.editor, 1)
         columns.addWidget(left_card, 11)
 
         # ---------------- 右：速查 + 测试 + 项目规则

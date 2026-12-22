@@ -434,6 +434,7 @@ class ProjectDialog(BaseDialog):
         self._browser_server_id = ""
         self._browser_loading = False
         self._remote_typing = False
+        self._auto_name = ""
 
         self._build_ui()
         self._populate()
@@ -452,13 +453,7 @@ class ProjectDialog(BaseDialog):
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(5)
 
-        self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("例如：官网前端")
-        self.name_edit.setMaxLength(50)
-        left.addWidget(field_label("项目名称", True))
-        left.addWidget(self.name_edit)
-        left.addSpacing(4)
-
+        # 字段顺序：本地路径 → 项目名称 → 目标服务器 → 服务器路径 → 忽略规则
         self.local_edit = QLineEdit()
         self.local_edit.setPlaceholderText("选择或输入本地文件夹路径，例如 D:\\work\\site")
         self.browse_btn = Button("浏览…", "secondary", "folder-open", height=38, min_width=88)
@@ -471,13 +466,20 @@ class ProjectDialog(BaseDialog):
         left.addLayout(local_row)
         left.addSpacing(4)
 
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("选择本地路径后自动填充文件夹名称，也可手动修改")
+        self.name_edit.setMaxLength(50)
+        left.addWidget(field_label("项目名称", True))
+        left.addWidget(self.name_edit)
+        left.addSpacing(4)
+
         self.server_combo = SelectBox(placeholder="请选择目标服务器")
         left.addWidget(field_label("目标服务器", True))
         left.addWidget(self.server_combo)
         left.addSpacing(4)
 
         self.remote_edit = QLineEdit()
-        self.remote_edit.setPlaceholderText("选择服务器后自动填充，也可手动输入或按回车浏览")
+        self.remote_edit.setPlaceholderText("选择服务器后默认填充根目录 /，也可手动输入或按回车浏览")
         self.remote_edit.setClearButtonEnabled(False)
         self._go_action = self.remote_edit.addAction(icon("arrow-right", "#7C889D", 17), QLineEdit.TrailingPosition)
         self._go_action.setToolTip("在右侧目录列表中浏览此路径")
@@ -504,8 +506,9 @@ class ProjectDialog(BaseDialog):
         left.addSpacing(2)
 
         self.sync_delete_cb = QCheckBox("同步删除远端文件")
+        self.sync_delete_cb.setToolTip("开启后，本地删除文件时会同步删除远端对应文件")
         left.addWidget(self.sync_delete_cb)
-        del_hint = QLabel("默认仅上传新增与修改；开启后，本地删除文件时会同步删除远端对应文件。")
+        del_hint = QLabel("开启后，本地删除文件时会同步删除远端对应文件；关闭后仅上传新增与修改，不删除远端文件。")
         del_hint.setObjectName("TinyMuted")
         del_hint.setWordWrap(True)
         left.addWidget(del_hint)
@@ -622,10 +625,14 @@ class ProjectDialog(BaseDialog):
             self.remote_edit.setText(self.existing.remote_path)
             self.ignore_edit.setPlainText(self.existing.ignore_rules or "")
             self.sync_delete_cb.setChecked(bool(self.existing.sync_deletes))
+        else:
+            # 新建项目默认同步删除远端文件
+            self.sync_delete_cb.setChecked(True)
 
     def _connect_signals(self) -> None:
         for widget in (self.name_edit, self.local_edit, self.remote_edit):
             widget.textChanged.connect(lambda _t, w=widget: self._on_field_edited(w))
+        self.local_edit.editingFinished.connect(self._on_local_edit_finished)
         self.ignore_edit.textChanged.connect(lambda: self._on_field_edited(self.ignore_edit))
         self.server_combo.currentIndexChanged.connect(self._on_server_changed)
         self.browse_btn.clicked.connect(self._browse_local)
@@ -659,18 +666,34 @@ class ProjectDialog(BaseDialog):
             self.use_dir_btn.setText("使用当前目录")
 
     # ------------------------------------------------------------------ local path
+    def _apply_local_path(self, path: str) -> None:
+        """写入本地路径；若项目名称尚未手动填写，则自动取本地文件夹名作为项目名称。"""
+        path = os.path.normpath(path)
+        self.local_edit.setText(path)
+        current_name = self.name_edit.text().strip()
+        if not current_name or current_name == self._auto_name:
+            auto_name = os.path.basename(path.rstrip("\\/")) or "未命名项目"
+            self._auto_name = auto_name
+            self.name_edit.setText(auto_name)
+        _mark_invalid(self.local_edit, False)
+        self.banner.clear()
+
     def _browse_local(self) -> None:
         start = self.local_edit.text().strip()
         if not start or not os.path.isdir(start):
             start = os.path.expanduser("~")
         chosen = QFileDialog.getExistingDirectory(self, "选择要同步的本地文件夹", start)
         if chosen:
-            path = os.path.normpath(chosen)
-            self.local_edit.setText(path)
-            if not self.name_edit.text().strip():
-                self.name_edit.setText(os.path.basename(path.rstrip("\\/")) or "未命名项目")
-            _mark_invalid(self.local_edit, False)
-            self.banner.clear()
+            self._apply_local_path(chosen)
+
+    def _on_local_edit_finished(self) -> None:
+        """手动输入本地路径并离开输入框时，规范路径并自动补全项目名称。"""
+        text = self.local_edit.text().strip()
+        if not text:
+            return
+        path = os.path.abspath(os.path.expandvars(os.path.expanduser(text)))
+        if os.path.isdir(path):
+            self._apply_local_path(path)
 
     # ------------------------------------------------------------------ remote browser
     def _set_browser_message(self, text: str, tone: str = "muted") -> None:
@@ -713,9 +736,10 @@ class ProjectDialog(BaseDialog):
             self._set_browser_message("请选择目标服务器，将自动读取目录列表", "muted")
             self._update_controls()
             return
-        # 切换服务器时清空原路径，加载新服务器主目录并自动填入
-        self.remote_edit.clear()
-        self._start_browser(server_id, "")
+        # 选择服务器后，服务器路径默认填充为根目录 “/”，同时读取根目录列表供继续选择子目录
+        self.remote_edit.setText("/")
+        _mark_invalid(self.remote_edit, False)
+        self._start_browser(server_id, "/")
 
     def _load_remote(self, path: str | None) -> None:
         server = self.store.server_by_id(self._browser_server_id)

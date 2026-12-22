@@ -1,0 +1,437 @@
+"""界面行为回归测试：新建项目默认值、忽略规则页布局、SQLite 同步记录页、批量启停与托盘总开关。"""
+
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+
+from flowsync.core.activity_store import ActivityStore  # noqa: E402
+from flowsync.core.config_store import ConfigStore  # noqa: E402
+from flowsync.core.models import ProjectConfig, ServerConfig  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qt_app():
+    app = QApplication.instance() or QApplication(["flowsync-tests"])
+    app.setStyle("Fusion")
+    from flowsync.ui import theme
+
+    app.setStyleSheet(theme.APP_QSS)
+    yield app
+
+
+def pump(ms: int = 120) -> None:
+    end = time.time() + ms / 1000.0
+    while time.time() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+
+
+def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    end = time.time() + timeout
+    while time.time() < end:
+        QApplication.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return bool(predicate())
+
+
+def _make_store(tmp_path, projects: list[ProjectConfig] | None = None):
+    store = ConfigStore(tmp_path / "config.json")
+    server = store.upsert_server(
+        ServerConfig(name="测试服务器", host="127.0.0.1", port=1, username="u", password="p")
+    )
+    for project in projects or []:
+        project.server_id = server.id
+        store.upsert_project(project)
+    return store, server
+
+
+def _local_dir(tmp_path, name: str):
+    path = tmp_path / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+# --------------------------------------------------------------------------- 新建项目对话框
+def test_new_project_dialog_defaults_and_field_order(qt_app, tmp_path, sftp_server):
+    from flowsync.ui.dialogs import ProjectDialog
+
+    store = ConfigStore(tmp_path / "config.json")
+    server = store.upsert_server(
+        ServerConfig(
+            name="本地测试",
+            host=sftp_server.host,
+            port=sftp_server.port,
+            username=sftp_server.username,
+            password=sftp_server.password,
+        )
+    )
+    local = _local_dir(tmp_path, "品牌官网")
+    dlg = ProjectDialog(None, store, None)
+    dlg.show()
+    pump(100)
+    try:
+        # 本地路径字段位于项目名称之上（表单首位）
+        y_local = dlg.local_edit.mapTo(dlg, QPoint(0, 0)).y()
+        y_name = dlg.name_edit.mapTo(dlg, QPoint(0, 0)).y()
+        assert y_local < y_name
+
+        # 新建项目默认勾选“同步删除远端文件”
+        assert dlg.sync_delete_cb.isChecked() is True
+
+        # 选择本地路径后自动以文件夹名作为项目名称
+        dlg._apply_local_path(str(local))
+        assert dlg.local_edit.text() == os.path.normpath(str(local))
+        assert dlg.name_edit.text() == "品牌官网"
+
+        # 换成另一个目录时，自动名称跟随更新
+        other = _local_dir(tmp_path, "运营报表")
+        dlg._apply_local_path(str(other))
+        assert dlg.name_edit.text() == "运营报表"
+
+        # 手动修改名称后，再换路径不覆盖自定义名称
+        dlg.name_edit.setText("我的自定义项目")
+        third = _local_dir(tmp_path, "临时目录")
+        dlg._apply_local_path(str(third))
+        assert dlg.name_edit.text() == "我的自定义项目"
+
+        # 选择服务器后，服务器路径默认填充为根目录 “/”，并读取根目录列表
+        dlg.server_combo.setCurrentIndex(dlg.server_combo.findData(server.id))
+        assert dlg.remote_edit.text() == "/"
+        assert _wait_until(lambda: not dlg._browser_loading and dlg._listing is not None, 6.0)
+        assert dlg._listing.path == "/"
+        assert dlg.remote_edit.text() == "/"
+        assert dlg.path_label.text() == "/"
+    finally:
+        dlg.close()
+        pump(60)
+
+
+def test_edit_project_dialog_keeps_stored_values(qt_app, tmp_path):
+    from flowsync.ui.dialogs import ProjectDialog
+
+    local = _local_dir(tmp_path, "旧项目目录")
+    store, server = _make_store(tmp_path)
+    project = store.upsert_project(
+        ProjectConfig(
+            name="旧项目",
+            local_path=str(local),
+            server_id=server.id,
+            remote_path="/www/site",
+            sync_deletes=False,
+        )
+    )
+    dlg = ProjectDialog(None, store, project)
+    dlg.show()
+    pump(120)
+    try:
+        assert dlg.name_edit.text() == "旧项目"
+        assert dlg.remote_edit.text() == "/www/site"
+        assert dlg.sync_delete_cb.isChecked() is False
+        # 编辑已有项目时修改本地路径，不会覆盖原有项目名称
+        other = _local_dir(tmp_path, "另一个目录")
+        dlg._apply_local_path(str(other))
+        assert dlg.name_edit.text() == "旧项目"
+    finally:
+        dlg.close()
+        pump(60)
+
+
+# --------------------------------------------------------------------------- 忽略规则页
+def test_ignore_page_actions_and_tip_are_above_editor(qt_app, tmp_path):
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.ignore import IgnorePage
+
+    store, _server = _make_store(tmp_path)
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    controller = AppController(store, activity_store)
+    page = IgnorePage(controller)
+    page.resize(1080, 720)
+    page.show()
+    pump(120)
+    try:
+        y_editor = page.editor.mapTo(page, QPoint(0, 0)).y()
+        y_tip = page.tip_label.mapTo(page, QPoint(0, 0)).y()
+        y_reset = page.reset_btn.mapTo(page, QPoint(0, 0)).y()
+        y_save = page.save_btn.mapTo(page, QPoint(0, 0)).y()
+        assert y_tip < y_editor
+        assert y_reset < y_editor
+        assert y_save < y_editor
+        # 保存按钮位于输入框上方的操作行内，且输入框下方不再有这些按钮
+        editor_bottom = page.editor.mapTo(page, QPoint(0, 0)).y() + page.editor.height()
+        assert y_reset + page.reset_btn.height() < editor_bottom
+        assert y_save + page.save_btn.height() < editor_bottom
+        assert page.tip_label.isVisible() and page.reset_btn.isVisible() and page.save_btn.isVisible()
+    finally:
+        page.close()
+        controller.close()
+        pump(60)
+
+
+# --------------------------------------------------------------------------- 同步记录页（SQLite）
+def _seed_activity(i: int, level: str | None = None) -> dict:
+    return {
+        "ts": "2026-12-22 10:%02d:%02d" % (i // 60 % 60, i % 60),
+        "level": level or ("error" if i % 5 == 0 else "success"),
+        "project_id": "p1",
+        "project_name": "官网",
+        "action": "upload",
+        "rel_path": f"src/file{i}.txt",
+        "message": f"已上传 src/file{i}.txt（1 KB，5 ms）",
+        "size": 1024 + i,
+        "duration_ms": 5.0 + i,
+    }
+
+
+def test_history_page_reads_sqlite_with_paging_filter_and_clear(qt_app, tmp_path):
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.history import HistoryPage, PAGE_SIZE
+
+    store, _server = _make_store(tmp_path)
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    for i in range(260):
+        activity_store.add(_seed_activity(i))
+    controller = AppController(store, activity_store)
+    page = HistoryPage(controller)
+    page.resize(1040, 660)
+    page.show()
+    pump(150)
+    try:
+        # 首次只加载最近一页，避免一次渲染大量记录
+        assert page.table.rowCount() == PAGE_SIZE
+        assert (page._total, page._matched, page._loaded) == (260, 260, PAGE_SIZE)
+        assert page.more_btn.isVisible()
+        assert "还有 60 条" in page.more_hint.text()
+        assert page.table.item(0, 3).text() == "src/file259.txt"
+
+        # 加载更多后显示全部
+        page.more_btn.click()
+        pump(80)
+        assert page.table.rowCount() == 260
+        assert page._loaded == 260
+        assert not page.more_btn.isVisible()
+        assert "全部 260 条" in page.more_hint.text()
+        assert page.table.item(259, 3).text() == "src/file0.txt"
+
+        # 按状态筛选（SQLite 查询）
+        error_count = sum(1 for i in range(260) if i % 5 == 0)
+        page.level_combo.setCurrentIndex(page.level_combo.findData("error"))
+        pump(80)
+        assert page._matched == error_count
+        assert page.table.rowCount() == error_count
+        assert "匹配" in page.count_badge.text()
+
+        # 恢复全部状态后按关键词搜索（带防抖）
+        page.level_combo.setCurrentIndex(0)
+        pump(60)
+        page.search.setText("file25")
+        assert _wait_until(lambda: page._matched == 11, 2.0)
+        assert page.table.rowCount() == 11
+        assert page.count_badge.text() == "匹配 11 · 共 260 条"
+
+        # 搜索无结果时展示空提示，但记录总数仍保留
+        page.search.setText("绝对不存在的关键词")
+        assert _wait_until(lambda: page._matched == 0, 2.0)
+        assert page.no_match.isVisible()
+        assert page._total == 260
+
+        # 清空全部记录（控制器写入 SQLite 与内存同步清理）
+        page.search.clear()
+        assert _wait_until(lambda: page._matched == 260, 2.0)
+        removed = controller.clear_activities()
+        pump(80)
+        assert removed == 260
+        assert activity_store.count() == 0
+        assert page._total == 0
+        assert page.table.rowCount() == 0
+        assert page.empty_card.isVisible()
+        assert not page.clear_btn.isEnabled()
+
+        # 清空后新产生的同步记录会立即写入 SQLite 并显示在首行
+        controller._on_activity(_seed_activity(999, level="success"))
+        pump(80)
+        assert activity_store.count() == 1
+        assert page.table.rowCount() == 1
+        assert page.table.item(0, 3).text() == "src/file999.txt"
+        assert page._total == 1
+    finally:
+        page.close()
+        controller.close()
+        pump(60)
+
+
+def test_dashboard_recent_feed_uses_persisted_records(qt_app, tmp_path):
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.dashboard import DashboardPage
+
+    store, _server = _make_store(tmp_path)
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    for i in range(5):
+        activity_store.add(_seed_activity(i, level="success"))
+    controller = AppController(store, activity_store)
+    page = DashboardPage(controller)
+    page.show()
+    pump(120)
+    try:
+        # 启动时从 SQLite 预热最近记录，首页“最近同步”可直接看到历史
+        assert len(page._feed_widgets) == 5
+        assert controller.recent_activities(14)[-1]["rel_path"] == "src/file4.txt"
+        controller.clear_activities()
+        pump(80)
+        assert page._feed_widgets == []
+        assert activity_store.count() == 0
+    finally:
+        page.close()
+        controller.close()
+        pump(60)
+
+
+# --------------------------------------------------------------------------- 批量启动 / 批量停止
+def test_batch_start_and_stop_on_dashboard_and_projects(qt_app, tmp_path):
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.dashboard import DashboardPage
+    from flowsync.ui.pages.projects import ProjectsPage
+
+    d1 = _local_dir(tmp_path, "项目一")
+    d2 = _local_dir(tmp_path, "项目二")
+    store, _server = _make_store(tmp_path)
+    p1 = store.upsert_project(
+        ProjectConfig(name="项目一", local_path=str(d1), server_id=_server.id, remote_path="/a", enabled=False)
+    )
+    p2 = store.upsert_project(
+        ProjectConfig(name="项目二", local_path=str(d2), server_id=_server.id, remote_path="/b", enabled=False)
+    )
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    controller = AppController(store, activity_store)
+    dash = DashboardPage(controller)
+    projects = ProjectsPage(controller)
+    dash.show()
+    projects.show()
+    pump(150)
+    try:
+        assert controller.engine.is_running is False
+        assert dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
+        assert projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
+
+        # 首页“批量启动”：启用全部项目并开启监听
+        dash.batch_start_btn.click()
+        pump(500)
+        assert controller.engine.is_running is True
+        assert store.project_by_id(p1.id).enabled and store.project_by_id(p2.id).enabled
+        assert store.settings.engine_running is True
+        assert not dash.batch_start_btn.isEnabled() and dash.batch_stop_btn.isEnabled()
+        assert not projects.batch_start_btn.isEnabled() and projects.batch_stop_btn.isEnabled()
+
+        # 项目页“批量停止”：关闭全部项目并停止监听
+        projects.batch_stop_btn.click()
+        pump(700)
+        assert controller.engine.is_running is False
+        assert not store.project_by_id(p1.id).enabled and not store.project_by_id(p2.id).enabled
+        assert store.settings.engine_running is False
+        assert dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
+        assert projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
+    finally:
+        controller.engine.stop()
+        dash.close()
+        projects.close()
+        controller.close()
+        pump(60)
+
+
+def test_batch_buttons_disabled_without_projects(qt_app, tmp_path):
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.dashboard import DashboardPage
+    from flowsync.ui.pages.projects import ProjectsPage
+
+    store, _server = _make_store(tmp_path)
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    controller = AppController(store, activity_store)
+    dash = DashboardPage(controller)
+    projects = ProjectsPage(controller)
+    dash.show()
+    projects.show()
+    pump(120)
+    try:
+        assert not dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
+        assert not projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
+        ok, msg = controller.start_all_projects()
+        assert ok is False and "还没有项目" in msg
+    finally:
+        dash.close()
+        projects.close()
+        controller.close()
+        pump(60)
+
+
+# --------------------------------------------------------------------------- 托盘总开关
+class _DummyWindow(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.toasts: list[str] = []
+
+    def show_window(self) -> None:
+        self.show()
+
+    def show_toast(self, text: str) -> None:
+        self.toasts.append(text)
+
+    def quit_app(self) -> None:
+        pass
+
+
+def test_tray_menu_is_listening_master_switch(qt_app, tmp_path):
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.tray import TrayIcon
+
+    d1 = _local_dir(tmp_path, "启用项目")
+    d2 = _local_dir(tmp_path, "关闭项目")
+    store, server = _make_store(tmp_path)
+    p_on = store.upsert_project(
+        ProjectConfig(name="启用项目", local_path=str(d1), server_id=server.id, remote_path="/a", enabled=True)
+    )
+    p_off = store.upsert_project(
+        ProjectConfig(name="关闭项目", local_path=str(d2), server_id=server.id, remote_path="/b", enabled=False)
+    )
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    controller = AppController(store, activity_store)
+    window = _DummyWindow()
+    window.show()
+    tray = TrayIcon(controller, window)
+    try:
+        labels = [a.text() for a in tray.menu.actions() if not a.isSeparator()]
+        assert labels == ["打开主界面", "开始监听", "停止监听", "退出程序"]
+
+        # 停止状态：只能“开始监听”
+        assert tray.act_start.isEnabled() and not tray.act_stop.isEnabled()
+        tray.act_start.trigger()
+        pump(500)
+        assert controller.engine.is_running is True
+        assert tray.act_stop.isEnabled() and not tray.act_start.isEnabled()
+        # 只改变监听总开关，不改变各项目的启用状态
+        assert store.project_by_id(p_on.id).enabled is True
+        assert store.project_by_id(p_off.id).enabled is False
+        assert controller.engine.snapshot()["totals"]["active_runtimes"] == 1
+
+        # 运行状态：可以“停止监听”，同样不改变项目启用状态
+        tray.act_stop.trigger()
+        pump(500)
+        assert controller.engine.is_running is False
+        assert tray.act_start.isEnabled() and not tray.act_stop.isEnabled()
+        assert store.project_by_id(p_on.id).enabled is True
+        assert store.project_by_id(p_off.id).enabled is False
+        assert any("停止" in t for t in window.toasts)
+    finally:
+        controller.engine.stop()
+        tray.hide()
+        window.close()
+        controller.close()
+        pump(60)

@@ -528,7 +528,7 @@ class ProjectRuntime:
             self._cond.notify_all()
 
         if changed:
-            log.warning("[%s] 文件在上传期间发生变化，已重新排队：%s", self.project_name, item.rel)
+            # 同步记录只写入 SQLite（由界面的同步记录页展示），文件日志仅保留系统操作日志
             self._emit(
                 "warning",
                 f"「{item.rel}」在上传期间发生变化，已自动重新排队补传。",
@@ -541,7 +541,6 @@ class ProjectRuntime:
 
         prefix = "重试成功，已上传" if item.attempts > 0 else "已上传"
         message = f"{prefix} {item.rel}（{human_size(size)}，{_duration_text(duration_ms)}）"
-        log.info("[%s] %s -> %s (%s)", self.project_name, item.rel, remote_path, human_size(size))
         self._emit(
             "success",
             message,
@@ -576,7 +575,6 @@ class ProjectRuntime:
         message = (
             f"已删除远端文件 {item.rel}" if removed else f"远端文件本就不存在 {item.rel}，已跳过删除"
         )
-        log.info("[%s] %s", self.project_name, message)
         self._emit("success", message, action="delete", rel_path=item.rel)
         if removed:
             self._metric("delete", 1)
@@ -629,7 +627,7 @@ class ProjectRuntime:
                     emit_message = f"{word}失败，{delay:.1f} 秒后重试（第 {existing.attempts} 次）：{desc}"
             self._cond.notify_all()
         if emit_message:
-            log.warning("[%s] %s %s：%s", self.project_name, item.action, item.rel, desc)
+            # 失败/重试同样属于同步记录，仅写入 SQLite，不写入文件日志
             self._emit(
                 emit_level,
                 emit_message,
