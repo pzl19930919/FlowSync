@@ -22,8 +22,10 @@ def qt_app():
     app = QApplication.instance() or QApplication(["flowsync-tests"])
     app.setStyle("Fusion")
     from flowsync.ui import theme
+    from flowsync.ui.text_select import install_text_selection
 
     app.setStyleSheet(theme.APP_QSS)
+    install_text_selection(app)
     yield app
 
 
@@ -525,5 +527,153 @@ def test_tray_menu_is_listening_master_switch(qt_app, tmp_path):
         controller.engine.stop()
         tray.hide()
         window.close()
+        controller.close()
+        pump(60)
+
+
+# --------------------------------------------------------------------------- 文本选中与复制
+def test_page_labels_are_selectable_and_copyable(qt_app, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.history import HistoryPage
+
+    store, _server = _make_store(tmp_path)
+    controller = AppController(store, ActivityStore(tmp_path / "activity.db"))
+    page = HistoryPage(controller)
+    page.resize(1040, 660)
+    page.show()
+    pump(150)
+    try:
+        label = page.header.subtitle_label
+        # 显示后由应用级过滤器自动开启鼠标与键盘选中
+        assert bool(label.textInteractionFlags() & Qt.TextSelectableByMouse)
+        assert bool(label.textInteractionFlags() & Qt.TextSelectableByKeyboard)
+        # 普通 QLabel 可通过选中 + Ctrl+C 复制
+        label.setFocus()
+        label.setSelection(0, 4)
+        pump(30)
+        selected = label.selectedText()
+        assert len(selected) == 4
+        QTest.keyClick(label, Qt.Key_C, Qt.ControlModifier)
+        pump(30)
+        assert QApplication.clipboard().text() == selected
+
+        # 首页动态的 ElidedLabel 同样可选，完整内容可单独复制
+        from flowsync.ui.widgets import ElidedLabel
+
+        elided = ElidedLabel("C:/projects/very/long/path/to/deep/nested/file.php", Qt.ElideMiddle)
+        elided.setFixedWidth(110)
+        elided.show()
+        pump(60)
+        assert elided.text() == "C:/projects/very/long/path/to/deep/nested/file.php"
+        assert bool(elided.textInteractionFlags() & Qt.TextSelectableByMouse)
+        assert elided.toolTip() == elided.text()
+        elided.close()
+    finally:
+        page.close()
+        controller.close()
+        pump(60)
+
+
+def test_no_select_areas_and_badges_are_excluded(qt_app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+    from flowsync.ui.widgets import Badge
+
+    outer = QWidget()
+    layout = QVBoxLayout(outer)
+    drag_area = QWidget()
+    drag_area.setProperty("noSelectText", True)
+    drag_layout = QVBoxLayout(drag_area)
+    drag_label = QLabel("标题栏文字")
+    drag_layout.addWidget(drag_label)
+    layout.addWidget(drag_area)
+    badge = Badge("成功", "success")
+    layout.addWidget(badge)
+    outer.show()
+    pump(100)
+    try:
+        # 标记了 noSelectText 的区域（标题栏 / 侧边栏 / 对话框标题）不开启选中
+        assert not bool(drag_label.textInteractionFlags() & Qt.TextSelectableByMouse)
+        # 状态徽标不参与选中
+        assert not bool(badge.textInteractionFlags() & Qt.TextSelectableByMouse)
+    finally:
+        outer.close()
+        pump(30)
+
+
+def test_history_table_copy_selected_rows_and_fields(qt_app, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.history import HistoryPage
+
+    store, _server = _make_store(tmp_path)
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    activity_store.add(_seed_activity(0, level="success"))
+    activity_store.add(
+        {
+            "ts": "2026-12-22 18:00:00",
+            "level": "error",
+            "project_id": "p1",
+            "project_name": "官网前端",
+            "action": "upload",
+            "rel_path": "app/Controller/Basic/CommonClass/ShelfClass.php",
+            "message": "连接超时：服务器在 15 秒内没有响应，请检查网络与防火墙设置",
+            "size": 204800,
+            "duration_ms": 1500.0,
+        }
+    )
+    controller = AppController(store, activity_store)
+    page = HistoryPage(controller)
+    page.resize(1040, 660)
+    page.show()
+    pump(150)
+    try:
+        # 支持多选行；最新记录在第一行（error 记录）
+        assert page.table.selectionMode() == page.table.SelectionMode.ExtendedSelection
+        page.table.selectRow(0)
+        pump(30)
+        page._copy_selected()
+        lines = QApplication.clipboard().text().splitlines()
+        assert len(lines) == 1
+        cols = lines[0].split("\t")
+        assert len(cols) == 7
+        assert cols[0] == "2026-12-22 18:00:00"
+        assert cols[1] == "失败"
+        assert cols[2] == "官网前端"
+        assert cols[3] == "app/Controller/Basic/CommonClass/ShelfClass.php"
+        assert cols[4] == "200.0 KB"
+        assert cols[5] == "1.50 s"
+
+        # 选中第二行后 Ctrl+C 复制（包含完整详情，不会被列宽截断）
+        page.table.setFocus()
+        page.table.selectRow(1)
+        pump(30)
+        QTest.keyClick(page.table, Qt.Key_C, Qt.ControlModifier)
+        pump(30)
+        copied = QApplication.clipboard().text()
+        assert "src/file0.txt" in copied and "成功" in copied and "1.0 KB" in copied
+
+        # 单独复制文件路径 / 详情消息（先清空旧选择，再选中第一行校验完整文本）
+        page.table.clearSelection()
+        page.table.selectRow(0)
+        pump(30)
+        page._copy_selected_field("rel_path")
+        assert QApplication.clipboard().text() == "app/Controller/Basic/CommonClass/ShelfClass.php"
+        page._copy_selected_field("message")
+        assert "防火墙设置" in QApplication.clipboard().text()
+
+        # 全选后复制多行（每行一条记录）
+        page.table.selectAll()
+        pump(30)
+        page._copy_selected()
+        assert len(QApplication.clipboard().text().splitlines()) == 2
+    finally:
+        page.close()
         controller.close()
         pump(60)

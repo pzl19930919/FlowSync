@@ -66,6 +66,11 @@ def _list_worker(seq: int, server: ServerConfig, path: str | None):
 class _DialogHeader(QWidget):
     """可拖动对话框的标题区域。"""
 
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        # 标题区域用于拖动对话框，不参与文本选中
+        self.setProperty("noSelectText", True)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             handle = self.window().windowHandle()

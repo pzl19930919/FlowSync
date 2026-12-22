@@ -65,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     from flowsync.ui.controller import AppController
     from flowsync.ui.icons import brand_icon
     from flowsync.ui.main_window import MainWindow
+    from flowsync.ui.text_select import install_text_selection
 
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
@@ -84,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     palette.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
     app.setPalette(palette)
     app.setStyleSheet(theme.APP_QSS)
+    install_text_selection(app)
 
     # ------------------------------------------------------------------ 单实例
     ipc_name = "FlowSync-IPC-" + hashlib.sha1(str(data_dir()).encode("utf-8")).hexdigest()[:12]

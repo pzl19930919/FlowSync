@@ -25,12 +25,14 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListView,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -317,29 +319,48 @@ class Badge(QLabel):
 
 
 class ElidedLabel(QLabel):
-    """单行路径/文本标签：根据可用宽度自动省略中部，完整内容放入 tooltip。"""
+    """单行路径/文本标签：根据可用宽度自动省略，支持鼠标选中与复制，完整内容放入 tooltip。"""
 
     def __init__(self, text: str = "", mode: Qt.TextElideMode = Qt.ElideMiddle, parent: QWidget | None = None):
         super().__init__(parent)
-        self._full_text = text or ""
+        self._full_text = ""
+        self._shown_text = ""
         self._mode = mode
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.setMinimumWidth(0)
         self.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.setToolTip(self._full_text)
+        self.setTextFormat(Qt.PlainText)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.setProperty("textSelectReady", True)
+        self.setProperty("customContextMenu", True)
+        self._apply_text(text or "")
+
+    def _apply_text(self, text: str) -> None:
+        self._full_text = text
+        self.setToolTip(text)
+        self._refresh_elide()
+        self.updateGeometry()
 
     def setText(self, text: str) -> None:  # noqa: N802
-        self._full_text = text or ""
-        self.setToolTip(self._full_text)
-        self.updateGeometry()
-        self.update()
+        self._apply_text(text or "")
 
     def text(self) -> str:
         return self._full_text
 
     def set_mode(self, mode: Qt.TextElideMode) -> None:
         self._mode = mode
+        self._refresh_elide()
         self.update()
+
+    def _refresh_elide(self) -> None:
+        width = max(0, self.contentsRect().width())
+        if width <= 0:
+            shown = self._full_text
+        else:
+            shown = self.fontMetrics().elidedText(self._full_text, self._mode, width)
+        if shown != self._shown_text:
+            self._shown_text = shown
+            super().setText(shown)
 
     def sizeHint(self) -> QSize:
         fm = self.fontMetrics()
@@ -348,14 +369,29 @@ class ElidedLabel(QLabel):
     def minimumSizeHint(self) -> QSize:
         return QSize(0, self.fontMetrics().height() + 4)
 
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setPen(self.palette().color(self.foregroundRole()))
-        p.setFont(self.font())
-        rect = self.contentsRect()
-        shown = self.fontMetrics().elidedText(self._full_text, self._mode, max(0, rect.width()))
-        p.drawText(rect, int(self.alignment() | Qt.AlignVCenter), shown)
-        p.end()
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._refresh_elide()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, "_shown_text"):
+            self._refresh_elide()
+
+    def contextMenuEvent(self, event) -> None:
+        menu = QMenu(self)
+        act_copy = menu.addAction("复制")
+        act_copy.setEnabled(self.hasSelectedText())
+        act_copy_all = menu.addAction("复制完整内容")
+        act_select_all = menu.addAction("全选")
+        chosen = menu.exec(event.globalPos())
+        if chosen is act_copy:
+            QApplication.clipboard().setText(self.selectedText())
+        elif chosen is act_copy_all:
+            QApplication.clipboard().setText(self._full_text)
+        elif chosen is act_select_all:
+            self.setSelection(0, len(self._shown_text))
+            self.setFocus()
 
 
 class Card(QFrame):

@@ -97,6 +97,9 @@ def main() -> int:
     pal.setColor(QPalette.PlaceholderText, QColor("#A2ADBE"))
     app.setPalette(pal)
     app.setStyleSheet(theme.APP_QSS)
+    from flowsync.ui.text_select import install_text_selection
+
+    install_text_selection(app)
 
     controller = AppController(store)
     window = MainWindow(controller)

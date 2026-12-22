@@ -218,6 +218,8 @@ class TitleBar(QWidget):
     def __init__(self, window: "MainWindow", parent: QWidget | None = None):
         super().__init__(parent)
         self._window = window
+        # 标题栏承担窗口拖动，整块不参与文本选中，避免按下标题文字时无法拖动
+        self.setProperty("noSelectText", True)
         self.setFixedHeight(46)
         h = QHBoxLayout(self)
         h.setContentsMargins(26, 4, 10, 0)
@@ -296,6 +298,8 @@ class Sidebar(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setFixedWidth(216)
+        # 侧边栏是导航区域，整体不开启文本选中（保持手型指针与点击手感）
+        self.setProperty("noSelectText", True)
         self._maximized = False
         self._buttons: dict[str, NavButton] = {}
         self._active = "dashboard"

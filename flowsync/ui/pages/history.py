@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -42,6 +44,21 @@ COLUMNS = ["时间", "状态", "项目", "文件", "大小", "耗时", "详情"]
 
 # 单次从数据库加载的记录条数；记录较多时可通过“加载更多”继续向前翻页
 PAGE_SIZE = 200
+
+
+class _HistoryTable(QTableWidget):
+    """支持 Ctrl+C / Ctrl+Insert 复制选中行的表格。"""
+
+    copy_requested = Signal()
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.matches(QKeySequence.Copy) or (
+            event.key() == Qt.Key_Insert and bool(event.modifiers() & Qt.ControlModifier)
+        ):
+            self.copy_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 def _time_short(ts: str) -> str:
@@ -127,21 +144,29 @@ class HistoryPage(QWidget):
         hl.addWidget(htext)
         self.filter_hint = QLabel("")
         self.filter_hint.setStyleSheet("font-size: 11px; color: #93A0B4;")
+        self.copy_hint = QLabel("选中记录后 Ctrl+C 或右键复制")
+        self.copy_hint.setStyleSheet("font-size: 11px; color: #A2ADBE;")
         hl.addStretch(1)
+        hl.addWidget(self.copy_hint)
+        hl.addSpacing(10)
         hl.addWidget(self.filter_hint)
         self.table_card.body.addWidget(header)
         self.table_card.body.addWidget(Divider())
 
-        self.table = QTableWidget(0, len(COLUMNS))
+        self.table = _HistoryTable(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setFocusPolicy(Qt.ClickFocus)
+        self.table.setToolTip("单击选中一行，按住 Ctrl / Shift 可多选；按 Ctrl+C 或右键复制选中记录")
+        self.table.copy_requested.connect(self._copy_selected)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._open_table_menu)
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.ElideRight)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -302,6 +327,7 @@ class HistoryPage(QWidget):
         self.table.insertRow(row)
         ts = act.get("ts", "")
         item_time = self._make_item(_time_short(ts), "#7C889D", mono=True, tooltip=ts)
+        item_time.setData(Qt.UserRole, act)
         self.table.setItem(row, 0, item_time)
 
         label, tone = LEVEL_BADGE.get(act.get("level", "info"), ("信息", "info"))
@@ -341,6 +367,109 @@ class HistoryPage(QWidget):
 
         message = act.get("message", "") or ""
         self.table.setItem(row, 6, self._make_item(message, "#53617A", tooltip=message))
+
+    # ------------------------------------------------------------------ copy support
+    @staticmethod
+    def _row_size_text(act: dict) -> str:
+        action = act.get("action", "system")
+        size = int(act.get("size", 0) or 0)
+        if action == "upload" and size > 0:
+            return human_size(size)
+        return ""
+
+    @staticmethod
+    def _row_duration_text(act: dict) -> str:
+        action = act.get("action", "system")
+        dur = float(act.get("duration_ms", 0) or 0)
+        if action == "upload" and dur > 0:
+            return f"{dur / 1000:.2f} s" if dur >= 1000 else f"{dur:.0f} ms"
+        return ""
+
+    @staticmethod
+    def _row_texts(act: dict) -> list[str]:
+        label, _tone = LEVEL_BADGE.get(act.get("level", "info"), ("信息", "info"))
+        return [
+            str(act.get("ts", "") or ""),
+            label,
+            str(act.get("project_name") or "系统"),
+            str(act.get("rel_path") or ""),
+            HistoryPage._row_size_text(act),
+            HistoryPage._row_duration_text(act),
+            str(act.get("message", "") or ""),
+        ]
+
+    def _act_at_row(self, row: int) -> dict | None:
+        item = self.table.item(row, 0)
+        if item is None:
+            return None
+        data = item.data(Qt.UserRole)
+        return data if isinstance(data, dict) else None
+
+    def _selected_rows(self) -> list[int]:
+        model = self.table.selectionModel()
+        if model is None:
+            return []
+        return sorted({index.row() for index in model.selectedRows()})
+
+    def _selected_acts(self) -> list[dict]:
+        acts = []
+        for row in self._selected_rows():
+            act = self._act_at_row(row)
+            if act is not None:
+                acts.append(act)
+        return acts
+
+    def _toast(self, text: str) -> None:
+        if self.controller.main_window is not None:
+            self.controller.main_window.show_toast(text)
+
+    def _copy_selected(self) -> None:
+        """把选中的记录按行、以制表符分隔复制到剪贴板（可直接粘贴到 Excel）。"""
+        acts = self._selected_acts()
+        if not acts:
+            self._toast("请先在表格中选中要复制的记录")
+            return
+        text = "\n".join("\t".join(self._row_texts(act)) for act in acts)
+        QApplication.clipboard().setText(text)
+        self._toast(f"已复制 {len(acts)} 条记录")
+
+    def _copy_selected_field(self, field: str) -> None:
+        acts = self._selected_acts()
+        values = [str(act.get(field, "") or "") for act in acts]
+        values = [v for v in values if v]
+        if not values:
+            self._toast("选中的记录没有可复制的该项内容")
+            return
+        QApplication.clipboard().setText("\n".join(values))
+        self._toast(f"已复制 {len(values)} 条" + ("文件路径" if field == "rel_path" else "详情消息"))
+
+    def _open_table_menu(self, pos) -> None:
+        index = self.table.indexAt(pos)
+        row = index.row() if index.isValid() else -1
+        if row >= 0 and row not in self._selected_rows():
+            # 右键未选中的行时先选中它，符合常见表格操作习惯
+            self.table.clearSelection()
+            self.table.selectRow(row)
+        rows = self._selected_rows()
+        menu = QMenu(self)
+        act_rows = menu.addAction(f"复制选中记录（{len(rows)} 行）" if rows else "复制选中记录")
+        act_rows.setEnabled(bool(rows))
+        act_path = menu.addAction("复制文件路径")
+        act_path.setEnabled(any((self._act_at_row(r) or {}).get("rel_path") for r in rows))
+        act_msg = menu.addAction("复制详情消息")
+        act_msg.setEnabled(any((self._act_at_row(r) or {}).get("message") for r in rows))
+        menu.addSeparator()
+        act_all = menu.addAction(f"全选（当前已加载 {self.table.rowCount()} 行）")
+        act_all.setEnabled(self.table.rowCount() > 0)
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if chosen is act_rows:
+            self._copy_selected()
+        elif chosen is act_path:
+            self._copy_selected_field("rel_path")
+        elif chosen is act_msg:
+            self._copy_selected_field("message")
+        elif chosen is act_all:
+            self.table.selectAll()
 
     def _clear(self) -> None:
         if self._total <= 0:
