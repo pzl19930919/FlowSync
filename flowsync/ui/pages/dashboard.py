@@ -26,6 +26,7 @@ from ..widgets import (
     Badge,
     Button,
     Card,
+    CheckBox,
     ElidedLabel,
     EmptyState,
     IconBubble,
@@ -293,6 +294,8 @@ class FeedItem(QWidget):
 
 
 class ProjectMonitorRow(QWidget):
+    selected_changed = Signal(str, bool)
+
     def __init__(self, project: ProjectConfig, server_name: str, controller: AppController, parent=None):
         super().__init__(parent)
         self.setObjectName("DashRow")
@@ -302,7 +305,11 @@ class ProjectMonitorRow(QWidget):
         self.project_id = project.id
         h = QHBoxLayout(self)
         h.setContentsMargins(6, 8, 6, 8)
-        h.setSpacing(11)
+        h.setSpacing(9)
+        self.check = CheckBox(False)
+        self.check.setToolTip("勾选后可通过右上角批量启动 / 批量停止操作")
+        self.check.toggled.connect(lambda checked: self.selected_changed.emit(self.project_id, checked))
+        h.addWidget(self.check, 0, Qt.AlignVCenter)
         self.bubble = IconBubble("power", size=36, bg="#F0F3F8", fg="#7C889D", icon_size=17)
         texts = QVBoxLayout()
         texts.setContentsMargins(0, 0, 0, 0)
@@ -345,6 +352,13 @@ class ProjectMonitorRow(QWidget):
         pid = self.project_id
         QTimer.singleShot(0, lambda: self._commit(pid, checked))
 
+    def set_selected(self, selected: bool) -> None:
+        if self.check.isChecked() == bool(selected):
+            return
+        self.check.blockSignals(True)
+        self.check.setChecked(bool(selected))
+        self.check.blockSignals(False)
+
     def _commit(self, pid: str, checked: bool) -> None:
         try:
             self._controller.set_project_enabled(pid, checked)
@@ -382,6 +396,7 @@ class DashboardPage(QWidget):
         super().__init__(parent)
         self.controller = controller
         self._rows: dict[str, ProjectMonitorRow] = {}
+        self._selected: set[str] = set()
         self._feed_widgets: list[QWidget] = []
         self._last_snapshot: dict = {}
         self._build_ui()
@@ -442,15 +457,27 @@ class DashboardPage(QWidget):
         self.projects_badge = Badge("0 个监听中", "neutral")
         self.batch_start_btn = Button("批量启动", "secondary", "play", height=30, icon_size=13)
         self.batch_stop_btn = Button("批量停止", "secondary", "stop", height=30, icon_size=13)
-        self.batch_start_btn.setToolTip("启用全部项目；监听未运行时同时开启监听")
-        self.batch_stop_btn.setToolTip("关闭全部项目并停止监听，所有项目不再参与同步")
+        self.batch_start_btn.setToolTip("启用已勾选的项目；监听总开关未运行时同时开启监听")
+        self.batch_stop_btn.setToolTip("关闭已勾选的项目，使其不再参与同步（不影响其他项目）")
         self.batch_start_btn.clicked.connect(self._on_batch_start)
         self.batch_stop_btn.clicked.connect(self._on_batch_stop)
         manage_btn = Button("管理项目 →", "link", height=28)
         manage_btn.clicked.connect(lambda: self._navigate("projects"))
+        sel_wrap = QWidget()
+        sel_l = QHBoxLayout(sel_wrap)
+        sel_l.setContentsMargins(0, 0, 0, 0)
+        sel_l.setSpacing(4)
+        self.select_all = CheckBox(False)
+        self.select_all.setToolTip("全选 / 取消全选全部项目")
+        self.select_all.toggled.connect(self._on_toggle_all)
+        sel_label = QLabel("全选")
+        sel_label.setStyleSheet("font-size: 12px; color: #7C889D;")
+        sel_l.addWidget(self.select_all)
+        sel_l.addWidget(sel_label)
         head.addWidget(title)
         head.addWidget(self.projects_badge)
         head.addStretch(1)
+        head.addWidget(sel_wrap)
         head.addWidget(self.batch_start_btn)
         head.addWidget(self.batch_stop_btn)
         head.addWidget(manage_btn)
@@ -562,12 +589,37 @@ class DashboardPage(QWidget):
         self._toast("监听已重启，配置已重新加载")
 
     def _on_batch_start(self) -> None:
-        _ok, message = self.controller.start_all_projects()
+        ids = [p.id for p in self._selected_projects()]
+        if not ids:
+            self._toast("请先勾选要启动的项目")
+            return
+        _ok, message = self.controller.start_projects(ids)
         self._toast(message)
 
     def _on_batch_stop(self) -> None:
-        _ok, message = self.controller.stop_all_projects()
+        ids = [p.id for p in self._selected_projects()]
+        if not ids:
+            self._toast("请先勾选要停止的项目")
+            return
+        _ok, message = self.controller.stop_projects(ids)
         self._toast(message)
+
+    def _selected_projects(self) -> list[ProjectConfig]:
+        return [p for p in self.controller.store.projects if p.id in self._selected]
+
+    def _on_row_selected(self, project_id: str, checked: bool) -> None:
+        if checked:
+            self._selected.add(project_id)
+        else:
+            self._selected.discard(project_id)
+        self._refresh_actions()
+
+    def _on_toggle_all(self, checked: bool) -> None:
+        projects = list(self.controller.store.projects)
+        self._selected = {p.id for p in projects} if checked else set()
+        for pid, row in self._rows.items():
+            row.set_selected(checked)
+        self._refresh_actions()
 
     def _on_engine_changed(self, _running: bool) -> None:
         self._refresh_actions()
@@ -578,12 +630,19 @@ class DashboardPage(QWidget):
         self.start_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
         self.restart_btn.setEnabled(running)
-        projects = self.controller.store.projects
-        has_projects = bool(projects)
-        any_enabled = any(p.enabled for p in projects)
-        any_disabled = any(not p.enabled for p in projects)
-        self.batch_start_btn.setEnabled(has_projects and (not running or any_disabled))
-        self.batch_stop_btn.setEnabled(has_projects and (running or any_enabled))
+        projects = list(self.controller.store.projects)
+        all_checked = bool(projects) and all(p.id in self._selected for p in projects)
+        partial = any(p.id in self._selected for p in projects) and not all_checked
+        self.select_all.blockSignals(True)
+        self.select_all.setChecked(all_checked)
+        self.select_all.setPartial(partial)
+        self.select_all.blockSignals(False)
+        self.select_all.setEnabled(bool(projects))
+
+        selected = [p for p in projects if p.id in self._selected]
+        has_sel = bool(selected)
+        self.batch_start_btn.setEnabled(has_sel and (not running or any(not p.enabled for p in selected)))
+        self.batch_stop_btn.setEnabled(has_sel and any(p.enabled for p in selected))
 
     # ------------------------------------------------------------------ data rendering
     def refresh(self) -> None:
@@ -596,10 +655,13 @@ class DashboardPage(QWidget):
             if w is not None:
                 w.deleteLater()
         projects = self.controller.store.projects
+        self._selected &= {p.id for p in projects}
         servers = {s.id: s for s in self.controller.store.servers}
         for idx, project in enumerate(projects):
             server = servers.get(project.server_id)
             row = ProjectMonitorRow(project, server.name if server else "未知服务器", self.controller)
+            row.set_selected(project.id in self._selected)
+            row.selected_changed.connect(self._on_row_selected)
             self.projects_layout.insertWidget(idx, row)
             self._rows[project.id] = row
         self.projects_stack.setCurrentIndex(1 if projects else 0)

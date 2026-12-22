@@ -218,6 +218,78 @@ class ToggleSwitch(QAbstractButton):
         return QSize(44, 24)
 
 
+class CheckBox(QAbstractButton):
+    """圆角复选框，自绘勾选/半选状态，用于列表选择与全选。"""
+
+    def __init__(self, checked: bool = False, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self._partial = False
+        self._hover = False
+        self.setFixedSize(20, 20)
+        self.setCursor(Qt.PointingHandCursor)
+        super().setChecked(bool(checked))
+
+    def setPartial(self, partial: bool) -> None:
+        partial = bool(partial)
+        if self._partial != partial:
+            self._partial = partial
+            self.update()
+
+    def isPartial(self) -> bool:
+        return self._partial
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        super().setChecked(bool(checked))
+        if not checked:
+            self._partial = False
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(20, 20)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        active = self.isChecked() or self._partial
+        box = QRectF((self.width() - 17) / 2.0, (self.height() - 17) / 2.0, 17, 17)
+        if active:
+            fill = QColor(theme.PRIMARY) if self.isEnabled() else QColor("#B9C0F7")
+            p.setPen(QPen(fill, 1.0))
+            p.setBrush(fill)
+        else:
+            border = QColor(theme.PRIMARY) if (self._hover and self.isEnabled()) else QColor("#C5D0E2")
+            p.setPen(QPen(border, 1.0))
+            p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(box, 5, 5)
+        if active:
+            pen = QPen(QColor("#FFFFFF"), 1.9)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            cx, cy = box.center().x(), box.center().y()
+            if self._partial:
+                p.drawLine(QPointF(cx - 4.0, cy), QPointF(cx + 4.0, cy))
+            else:
+                path = QPainterPath()
+                path.moveTo(cx - 4.2, cy + 0.1)
+                path.lineTo(cx - 1.3, cy + 3.0)
+                path.lineTo(cx + 4.3, cy - 3.0)
+                p.drawPath(path)
+        p.end()
+
+
 class Badge(QLabel):
     def __init__(self, text: str = "", tone: str = "neutral", parent: QWidget | None = None):
         super().__init__(text, parent)

@@ -241,6 +241,23 @@ class ConfigStore:
             self.projects = backup
             raise
 
+    def set_projects_enabled(self, project_ids, enabled: bool) -> int:
+        """批量设置指定项目的启用状态，返回发生变更的项目数量（仅写入一次配置）。"""
+        wanted = {pid for pid in project_ids}
+        changed = 0
+        backup = copy.deepcopy(self.projects)
+        for project in self.projects:
+            if project.id in wanted and project.enabled != enabled:
+                project.enabled = bool(enabled)
+                changed += 1
+        if changed:
+            try:
+                self.save()
+            except Exception:
+                self.projects = backup
+                raise
+        return changed
+
     def set_all_projects_enabled(self, enabled: bool) -> int:
         """设置全部项目的启用状态，返回发生变更的项目数量。"""
         changed = 0

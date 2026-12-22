@@ -295,20 +295,22 @@ def test_dashboard_recent_feed_uses_persisted_records(qt_app, tmp_path):
         pump(60)
 
 
-# --------------------------------------------------------------------------- 批量启动 / 批量停止
-def test_batch_start_and_stop_on_dashboard_and_projects(qt_app, tmp_path):
+# --------------------------------------------------------------------------- 批量启动 / 批量停止（作用于勾选的项目）
+def test_batch_start_and_stop_act_on_selected_projects(qt_app, tmp_path):
     from flowsync.ui.controller import AppController
     from flowsync.ui.pages.dashboard import DashboardPage
     from flowsync.ui.pages.projects import ProjectsPage
 
-    d1 = _local_dir(tmp_path, "项目一")
-    d2 = _local_dir(tmp_path, "项目二")
-    store, _server = _make_store(tmp_path)
+    dirs = {name: _local_dir(tmp_path, name) for name in ("项目一", "项目二", "项目三")}
+    store, server = _make_store(tmp_path)
     p1 = store.upsert_project(
-        ProjectConfig(name="项目一", local_path=str(d1), server_id=_server.id, remote_path="/a", enabled=False)
+        ProjectConfig(name="项目一", local_path=str(dirs["项目一"]), server_id=server.id, remote_path="/a", enabled=False)
     )
     p2 = store.upsert_project(
-        ProjectConfig(name="项目二", local_path=str(d2), server_id=_server.id, remote_path="/b", enabled=False)
+        ProjectConfig(name="项目二", local_path=str(dirs["项目二"]), server_id=server.id, remote_path="/b", enabled=False)
+    )
+    p3 = store.upsert_project(
+        ProjectConfig(name="项目三", local_path=str(dirs["项目三"]), server_id=server.id, remote_path="/c", enabled=False)
     )
     activity_store = ActivityStore(tmp_path / "activity.db")
     controller = AppController(store, activity_store)
@@ -318,31 +320,122 @@ def test_batch_start_and_stop_on_dashboard_and_projects(qt_app, tmp_path):
     projects.show()
     pump(150)
     try:
+        # 未勾选任何项目时，批量按钮不可用，也不会改变项目状态
         assert controller.engine.is_running is False
-        assert dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
-        assert projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
+        assert not dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
+        assert not projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
+        ok, msg = controller.start_projects([])
+        assert ok is False and "勾选" in msg
+        ok, msg = controller.stop_projects([])
+        assert ok is False and "勾选" in msg
 
-        # 首页“批量启动”：启用全部项目并开启监听
+        # 首页：只勾选项目一、项目二
+        dash._rows[p1.id].check.click()
+        dash._rows[p2.id].check.click()
+        pump(60)
+        assert dash._selected == {p1.id, p2.id}
+        assert dash.select_all.isPartial() and not dash.select_all.isChecked()
+        assert dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
+        assert not projects.batch_start_btn.isEnabled()
+
         dash.batch_start_btn.click()
         pump(500)
         assert controller.engine.is_running is True
-        assert store.project_by_id(p1.id).enabled and store.project_by_id(p2.id).enabled
         assert store.settings.engine_running is True
-        assert not dash.batch_start_btn.isEnabled() and dash.batch_stop_btn.isEnabled()
+        # 仅勾选的两个项目被启用，未勾选的项目三保持关闭
+        assert store.project_by_id(p1.id).enabled and store.project_by_id(p2.id).enabled
+        assert store.project_by_id(p3.id).enabled is False
+        assert controller.engine.snapshot()["totals"]["active_runtimes"] == 2
+        assert dash.batch_stop_btn.isEnabled()
+
+        # 项目页：只勾选项目三并批量启动，不影响已启用/已关闭的其他项目
+        projects._rows[p3.id].check.click()
+        pump(60)
+        assert projects._selected == {p3.id}
+        assert projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
+        projects.batch_start_btn.click()
+        pump(500)
+        assert store.project_by_id(p3.id).enabled is True
+        assert controller.engine.snapshot()["totals"]["active_runtimes"] == 3
+        # 此时仅勾选项目三，且它已启用：批量启动不可用，批量停止可用
         assert not projects.batch_start_btn.isEnabled() and projects.batch_stop_btn.isEnabled()
 
-        # 项目页“批量停止”：关闭全部项目并停止监听
+        # 项目页：表头全选后批量停止，关闭全部项目但不改变监听总开关
+        projects.select_all.click()
+        pump(80)
+        assert projects._selected == {p1.id, p2.id, p3.id}
+        assert projects.select_all.isChecked() and not projects.select_all.isPartial()
+        assert all(projects._rows[pid].is_selected() for pid in (p1.id, p2.id, p3.id))
         projects.batch_stop_btn.click()
         pump(700)
-        assert controller.engine.is_running is False
-        assert not store.project_by_id(p1.id).enabled and not store.project_by_id(p2.id).enabled
-        assert store.settings.engine_running is False
-        assert dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
+        assert not store.project_by_id(p1.id).enabled
+        assert not store.project_by_id(p2.id).enabled
+        assert not store.project_by_id(p3.id).enabled
+        assert controller.engine.is_running is True
+        assert controller.engine.snapshot()["totals"]["active_runtimes"] == 0
+        # 勾选仍保留：已关闭的项目可以再次批量启动，但无需再“批量停止”
         assert projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
+
+        # 首页全选后批量启动：只启用并启动被勾选的全部项目
+        dash.select_all.click()
+        pump(80)
+        assert dash.select_all.isChecked() and not dash.select_all.isPartial()
+        assert dash._selected == {p1.id, p2.id, p3.id}
+        dash.batch_start_btn.click()
+        pump(500)
+        assert all(store.project_by_id(pid).enabled for pid in (p1.id, p2.id, p3.id))
+        assert controller.engine.snapshot()["totals"]["active_runtimes"] == 3
     finally:
         controller.engine.stop()
         dash.close()
         projects.close()
+        controller.close()
+        pump(60)
+
+
+def test_batch_selection_survives_filter_and_refresh(qt_app, tmp_path):
+    from flowsync.ui.controller import AppController
+    from flowsync.ui.pages.projects import ProjectsPage
+
+    d1 = _local_dir(tmp_path, "官网前端")
+    d2 = _local_dir(tmp_path, "运营后台")
+    store, server = _make_store(tmp_path)
+    p1 = store.upsert_project(
+        ProjectConfig(name="官网前端", local_path=str(d1), server_id=server.id, remote_path="/a", enabled=False)
+    )
+    p2 = store.upsert_project(
+        ProjectConfig(name="运营后台", local_path=str(d2), server_id=server.id, remote_path="/b", enabled=False)
+    )
+    activity_store = ActivityStore(tmp_path / "activity.db")
+    controller = AppController(store, activity_store)
+    page = ProjectsPage(controller)
+    page.resize(1080, 640)
+    page.show()
+    pump(150)
+    try:
+        page._rows[p1.id].check.click()
+        page.search.setText("官网")
+        pump(100)
+        # 筛选后全选框只代表当前可见的项目
+        assert page.select_all.isChecked() and not page.select_all.isPartial()
+        assert page._rows[p1.id].isVisible() and not page._rows[p2.id].isVisible()
+        assert "已选 1 个" in page.summary_label.text()
+
+        # 点击全选取消只影响可见的项目，隐藏项目的勾选保留
+        page._rows[p2.id].set_selected(True)
+        page._selected.add(p2.id)
+        page._on_toggle_all(False)
+        assert page._selected == {p2.id}
+        assert not page._rows[p1.id].is_selected()
+        assert page._rows[p2.id].is_selected()
+
+        # 配置刷新后仍保留仍存在的勾选项目
+        controller.notify_config_changed()
+        pump(100)
+        assert page._selected == {p2.id}
+        assert page._rows[p2.id].is_selected()
+    finally:
+        page.close()
         controller.close()
         pump(60)
 
@@ -363,8 +456,7 @@ def test_batch_buttons_disabled_without_projects(qt_app, tmp_path):
     try:
         assert not dash.batch_start_btn.isEnabled() and not dash.batch_stop_btn.isEnabled()
         assert not projects.batch_start_btn.isEnabled() and not projects.batch_stop_btn.isEnabled()
-        ok, msg = controller.start_all_projects()
-        assert ok is False and "还没有项目" in msg
+        assert not dash.select_all.isEnabled() and not projects.select_all.isEnabled()
     finally:
         dash.close()
         projects.close()

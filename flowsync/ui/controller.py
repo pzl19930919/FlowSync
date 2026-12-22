@@ -152,12 +152,19 @@ class AppController(QObject):
         self.engine_changed.emit(True)
 
     # ------------------------------------------------------------------ project bulk actions
-    def start_all_projects(self) -> tuple[bool, str]:
-        """批量启动：启用全部项目；监听未运行时同时开启监听。"""
-        projects = list(self.store.projects)
-        if not projects:
-            return False, "还没有项目，请先新建项目"
-        changed = self.store.set_all_projects_enabled(True)
+    def _existing_ids(self, project_ids) -> list[str]:
+        ids: list[str] = []
+        for pid in project_ids or []:
+            if pid not in ids and self.store.project_by_id(pid) is not None:
+                ids.append(pid)
+        return ids
+
+    def start_projects(self, project_ids) -> tuple[bool, str]:
+        """批量启动：仅启用勾选的项目；监听总开关未运行时同时开启监听。"""
+        ids = self._existing_ids(project_ids)
+        if not ids:
+            return False, "请先勾选要启动的项目"
+        changed = self.store.set_projects_enabled(ids, True)
         was_running = self.engine.is_running
         self._apply_engine_config()
         if not was_running:
@@ -165,28 +172,23 @@ class AppController(QObject):
             self.store.set_runtime_flag(True)
             self.engine_changed.emit(True)
             self.config_changed.emit()
-            return True, f"已批量启动 {len(projects)} 个项目，并开启监听"
+            return True, f"已启动 {len(ids)} 个项目，并开启监听"
         self.config_changed.emit()
         if changed:
-            return True, f"已批量启动 {changed} 个项目"
-        return True, "所有项目均已处于启动状态"
+            return True, f"已启动 {changed} 个项目"
+        return True, f"所选 {len(ids)} 个项目均已处于启动状态"
 
-    def stop_all_projects(self) -> tuple[bool, str]:
-        """批量停止：关闭全部项目；监听运行中时一并停止监听。"""
-        projects = list(self.store.projects)
-        if not projects:
-            return False, "还没有项目"
-        changed = self.store.set_all_projects_enabled(False)
-        was_running = self.engine.is_running
+    def stop_projects(self, project_ids) -> tuple[bool, str]:
+        """批量停止：仅关闭勾选的项目，使其不再参与同步；不影响其他项目与监听总开关。"""
+        ids = self._existing_ids(project_ids)
+        if not ids:
+            return False, "请先勾选要停止的项目"
+        changed = self.store.set_projects_enabled(ids, False)
         self._apply_engine_config()
-        if was_running:
-            self.engine.stop()
-            self.store.set_runtime_flag(False)
-            self.engine_changed.emit(False)
         self.config_changed.emit()
-        if changed or was_running:
-            return True, f"已批量停止 {len(projects)} 个项目，均不再参与同步"
-        return True, "所有项目均已处于停止状态"
+        if changed:
+            return True, f"已停止 {changed} 个项目，不再参与同步"
+        return True, f"所选 {len(ids)} 个项目均已处于停止状态"
 
     def set_project_enabled(self, project_id: str, enabled: bool) -> None:
         self.store.set_project_enabled(project_id, enabled)

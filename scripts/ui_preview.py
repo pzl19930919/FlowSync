@@ -155,6 +155,18 @@ def main() -> int:
     pump(1300)
     take("09_project_new", dlg3); dlg3.close(); pump(120)
 
+    # 勾选项目后批量启动 / 批量停止按钮才可用
+    window.navigate_to("projects"); pump(250)
+    page = window.pages["projects"]
+    rows = list(page._rows.values())
+    rows[0].check.click(); rows[1].check.click(); pump(150)
+    take("10_projects_selected")
+    window.navigate_to("dashboard"); pump(250)
+    dpage = window.pages["dashboard"]
+    drows = list(dpage._rows.values())
+    drows[0].check.click(); pump(150)
+    take("11_dashboard_selected")
+
     if "--keep-open" in sys.argv:
         app.exec()
     controller.engine.stop()
